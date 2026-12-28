@@ -1,0 +1,6 @@
+{
+  "name": "Nocturne",
+  "description": "Cinematic dark drama discovery platform featuring curated horror, comedy, and romance collections, lifetime membership via JazzCash and Easypaisa with verified scratch codes, live drama request chat, and full admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,28 @@
+# Cloudflare Pages configuration for SERIESVERSE
+# Note: Cloudflare Pages does NOT run persistent Express (server.ts).
+# Static frontend assets are served from `dist/`, while API endpoints live in
+# `functions/api/[[route]].ts` backed by D1 (SQLite) and R2 (poster images).
+
+name = "seriesverse"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+# Uncomment and replace IDs after creating resources via Wrangler or Cloudflare Dashboard:
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "seriesverse-db"
+# database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+#
+# [[r2_buckets]]
+# binding = "POSTERS_BUCKET"
+# bucket_name = "seriesverse-posters"
+#
+# Secrets (set via `npx wrangler pages secret put <NAME>` or Dashboard -> Settings -> Environment Variables):
+# - ADMIN_EMAIL
+# - ADMIN_PASSWORD
+# - REWARDED_AD_WEBHOOK_SECRET
+# - REWARDED_AD_PROVIDER_NAME (optional)
+# - REWARDED_AD_APP_ID (optional)
+# - REWARDED_AD_UNIT_ID (optional)
+# - SESSION_SIGNING_SECRET
