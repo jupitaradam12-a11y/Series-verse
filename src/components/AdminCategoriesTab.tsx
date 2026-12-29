@@ -225,7 +225,7 @@ export function AdminCategoriesTab({
                 <button
                   type="button"
                   onClick={() => onJumpToBulkUpload(cat.slug)}
-                  title="Upload 50 posters to this category"
+                  title="Upload posters to this category (custom quantity)"
                   className="inline-flex items-center gap-1 rounded border border-[#D4AF37]/30 px-2 py-1 text-[10px] font-semibold text-[#F5D076] hover:bg-[#D4AF37]/15 cursor-pointer"
                 >
                   <Upload className="h-3 w-3" />

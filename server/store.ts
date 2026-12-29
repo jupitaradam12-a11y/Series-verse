@@ -80,13 +80,49 @@ export interface DatabaseSchema {
   siteSettings: SiteSettings;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const IS_SERVERLESS = Boolean(
+  process.env.NETLIFY === 'true' ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.LAMBDA_TASK_ROOT,
+);
+
+const BUNDLED_DB_PATH = path.resolve(process.cwd(), 'data', 'nocturne-db.json');
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(process.env.TMPDIR || '/tmp', 'seriesverse-data')
+  : path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'nocturne-db.json');
-export const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads', 'posters');
+export const UPLOAD_DIR = IS_SERVERLESS
+  ? path.join(process.env.TMPDIR || '/tmp', 'seriesverse-uploads', 'posters')
+  : path.resolve(process.cwd(), 'uploads', 'posters');
+
+export interface ExternalStoreAdapter {
+  readDbJson: () => Promise<string | null>;
+  writeDbJson: (json: string) => Promise<void>;
+  readPoster?: (filename: string) => Promise<Buffer | null>;
+  writePoster?: (filename: string, buffer: Buffer) => Promise<void>;
+  deletePoster?: (filename: string) => Promise<void>;
+}
+
+let externalAdapter: ExternalStoreAdapter | null = null;
+let dbDirty = false;
+const pendingPosterOps: Promise<void>[] = [];
+
+export function setExternalStoreAdapter(adapter: ExternalStoreAdapter | null): void {
+  externalAdapter = adapter;
+}
+
+export function isDbDirty(): boolean {
+  return dbDirty;
+}
 
 export function ensureDirectories(): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  } catch (err) {
+    if (!IS_SERVERLESS) throw err;
+    console.warn('Unable to create local scratch directories:', err);
+  }
 }
 
 export function hashPassword(password: string): Promise<string> {
@@ -272,6 +308,21 @@ function migrateDrama(raw: Partial<Drama>, idx: number): Drama {
         ? 'image'
         : 'noir-crimson';
 
+  const storageProvider: Drama['storageProvider'] =
+    raw.storageProvider === 'bundled' ||
+    raw.storageProvider === 'local' ||
+    raw.storageProvider === 'b2' ||
+    raw.storageProvider === 'r2' ||
+    raw.storageProvider === 'external'
+      ? raw.storageProvider
+      : undefined;
+  const rawPosterUrl = typeof raw.posterUrl === 'string' ? raw.posterUrl : '';
+  const rawThumbUrl = typeof raw.thumbnailUrl === 'string' && raw.thumbnailUrl ? raw.thumbnailUrl : undefined;
+  const isTempSignedPoster = rawPosterUrl.includes('X-Amz-Signature=') || rawPosterUrl.includes('X-Amz-Algorithm=');
+  const isTempSignedThumb = Boolean(
+    rawThumbUrl && (rawThumbUrl.includes('X-Amz-Signature=') || rawThumbUrl.includes('X-Amz-Algorithm=')),
+  );
+
   return {
     id: raw.id || `drm-${crypto.randomUUID()}`,
     title: typeof raw.title === 'string' ? raw.title : '',
@@ -288,10 +339,15 @@ function migrateDrama(raw: Partial<Drama>, idx: number): Drama {
     rating: typeof raw.rating === 'string' ? raw.rating : '',
     featured: Boolean(raw.featured),
     trending: Boolean(raw.trending),
-    posterUrl: typeof raw.posterUrl === 'string' ? raw.posterUrl : '',
+    posterUrl: storageProvider === 'b2' && isTempSignedPoster ? '' : rawPosterUrl,
     posterStyle,
     officialWatchInfo: typeof raw.officialWatchInfo === 'string' ? raw.officialWatchInfo : '',
     officialWatchUrl: typeof raw.officialWatchUrl === 'string' ? raw.officialWatchUrl : '',
+    thumbnailUrl: storageProvider === 'b2' && isTempSignedThumb ? undefined : rawThumbUrl,
+    storageProvider,
+    storageKey: typeof raw.storageKey === 'string' && raw.storageKey ? raw.storageKey : undefined,
+    thumbnailKey: typeof raw.thumbnailKey === 'string' && raw.thumbnailKey ? raw.thumbnailKey : undefined,
+    contentHash: typeof raw.contentHash === 'string' && raw.contentHash ? raw.contentHash : undefined,
     createdAt: raw.createdAt || NOW,
     updatedAt: raw.updatedAt || NOW,
   };
@@ -407,14 +463,11 @@ function migrateGuidelines(raw: unknown): GuidelinesContent {
 
 let dbCache: DatabaseSchema | null = null;
 
-function loadDb(): DatabaseSchema {
-  ensureDirectories();
-  if (dbCache) return dbCache;
-  if (fs.existsSync(DB_PATH)) {
-    try {
-      const raw = fs.readFileSync(DB_PATH, 'utf8');
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      const base = defaultDatabase();
+function parseAndMigrateRawDb(raw: string): { db: DatabaseSchema; migrated: boolean } {
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  const base = defaultDatabase();
+  const prevVersion = typeof parsed.catalogSeedVersion === 'number' ? parsed.catalogSeedVersion : 1;
+  let migrated = prevVersion < 2;
 
       const rawSettings = (parsed.siteSettings || {}) as Record<string, unknown>;
       const mergedSettings: SiteSettings = {
@@ -507,7 +560,6 @@ function loadDb(): DatabaseSchema {
         : base.dramas;
 
       // Upgrade v1 databases cleanly to v2 50-poster OTT catalog while preserving all existing records
-      const prevVersion = typeof parsed.catalogSeedVersion === 'number' ? parsed.catalogSeedVersion : 1;
       if (prevVersion < 2) {
         const existingIds = new Set(migratedDramas.map((d) => d.id));
         const existingSlugs = new Set(migratedDramas.map((d) => d.slug));
@@ -528,7 +580,7 @@ function loadDb(): DatabaseSchema {
       const rawMembershipSettings = (parsed.membershipSettings || {}) as Partial<MembershipSettings>;
       const rawSocialLinks = (parsed.socialLinks || {}) as Partial<SocialLinks>;
 
-      dbCache = {
+      const migratedDb: DatabaseSchema = {
         catalogSeedVersion: 2,
         adminPasswordHash:
           typeof parsed.adminPasswordHash === 'string' ? parsed.adminPasswordHash : null,
@@ -571,23 +623,107 @@ function loadDb(): DatabaseSchema {
         },
         siteSettings: mergedSettings,
       };
-      saveDb(dbCache);
-      return dbCache;
-    } catch (err) {
-      console.error('Failed to read database file, starting fresh:', err);
+  if (!Array.isArray(parsed.categories) || !parsed.guidelines) {
+    migrated = true;
+  }
+  return { db: migratedDb, migrated };
+}
+
+function loadDb(): DatabaseSchema {
+  ensureDirectories();
+  if (dbCache) return dbCache;
+
+  const candidatePaths = IS_SERVERLESS && DB_PATH !== BUNDLED_DB_PATH
+    ? [DB_PATH, BUNDLED_DB_PATH]
+    : [DB_PATH];
+
+  for (const candidate of candidatePaths) {
+    if (fs.existsSync(candidate)) {
+      try {
+        const raw = fs.readFileSync(candidate, 'utf8');
+        const { db, migrated } = parseAndMigrateRawDb(raw);
+        dbCache = db;
+        if (migrated) {
+          saveDb(dbCache);
+        }
+        return dbCache;
+      } catch (err) {
+        console.error(`Failed to read database file at ${candidate}:`, err);
+      }
     }
   }
+
   dbCache = defaultDatabase();
-  saveDb(dbCache);
+  if (!IS_SERVERLESS) {
+    saveDb(dbCache);
+  }
   return dbCache;
+}
+
+export async function hydrateDbFromExternal(): Promise<void> {
+  if (!externalAdapter) {
+    loadDb();
+    return;
+  }
+  try {
+    const raw = await externalAdapter.readDbJson();
+    if (raw) {
+      const { db, migrated } = parseAndMigrateRawDb(raw);
+      dbCache = db;
+      dbDirty = migrated;
+      return;
+    }
+  } catch (err) {
+    console.error('Failed to hydrate database from external store:', err);
+  }
+  // No DB in external store yet — seed from bundled DB or defaults and persist on next flush
+  dbCache = null;
+  loadDb();
+  dbDirty = true;
+}
+
+export async function flushDbToExternal(): Promise<void> {
+  if (pendingPosterOps.length > 0) {
+    const ops = pendingPosterOps.splice(0, pendingPosterOps.length);
+    await Promise.allSettled(ops);
+  }
+  if (!externalAdapter || !dbDirty || !dbCache) return;
+  const serialized = JSON.stringify(dbCache, null, 2);
+  await externalAdapter.writeDbJson(serialized);
+  dbDirty = false;
 }
 
 export function saveDb(next: DatabaseSchema): void {
   ensureDirectories();
   dbCache = next;
-  const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
-  fs.renameSync(tmpPath, DB_PATH);
+  dbDirty = true;
+  try {
+    const tmpPath = `${DB_PATH}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+  } catch (err) {
+    if (!externalAdapter) {
+      console.error('Failed to persist database to disk:', err);
+    }
+  }
+}
+
+export function queuePosterSave(filename: string, buffer: Buffer): void {
+  if (!externalAdapter?.writePoster) return;
+  const task = externalAdapter.writePoster(filename, buffer).catch((err) => {
+    console.error(`Failed to persist poster ${filename} to external store:`, err);
+  });
+  pendingPosterOps.push(task);
+}
+
+export async function readPosterFromExternal(filename: string): Promise<Buffer | null> {
+  if (!externalAdapter?.readPoster) return null;
+  try {
+    return await externalAdapter.readPoster(filename);
+  } catch (err) {
+    console.error(`Failed to read poster ${filename} from external store:`, err);
+    return null;
+  }
 }
 
 export function getDb(): DatabaseSchema {
@@ -812,5 +948,11 @@ export function safeRemoveUnusedUploadedPoster(db: DatabaseSchema, posterUrl: st
     } catch {
       // ignore unlink error
     }
+  }
+  if (externalAdapter?.deletePoster) {
+    const task = externalAdapter.deletePoster(filename).catch(() => {
+      // ignore external delete error
+    });
+    pendingPosterOps.push(task);
   }
 }

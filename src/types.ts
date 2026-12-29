@@ -115,6 +115,11 @@ export interface Drama {
   posterStyle?: PosterStyle;
   officialWatchInfo?: string;
   officialWatchUrl?: string;
+  thumbnailUrl?: string;
+  storageProvider?: 'bundled' | 'local' | 'b2' | 'r2' | 'external';
+  storageKey?: string;
+  thumbnailKey?: string;
+  contentHash?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -326,6 +331,23 @@ export interface PosterAsset {
 export interface BulkUploadItemResult {
   originalName: string;
   ok: boolean;
+  duplicate?: boolean;
   drama?: Drama;
   error?: string;
+}
+
+export interface B2StorageStatus {
+  provider: 'backblaze-b2' | 'unconfigured';
+  configured: boolean;
+  bucketName: string;
+  endpoint: string;
+  region: string;
+  privateBucket: boolean;
+  signedUrlTtlSeconds: number;
+  missingVars: string[];
+  requiredVars: string[];
+  maxFileSizeMb: number;
+  allowedFormats: string[];
+  freeTierNote: string;
+  message: string;
 }

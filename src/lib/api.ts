@@ -18,6 +18,7 @@ import type {
   PosterPlacement,
   PrivateWhatsAppGroups,
   PublicUser,
+  B2StorageStatus,
   RemovalStatus,
   RewardAdEvent,
   SiteSettings,
@@ -158,6 +159,8 @@ export const api = {
       envCredsActive: boolean;
       envEmailRequired: boolean;
       claimed: boolean;
+      claimDisabled?: boolean;
+      isServerless?: boolean;
     }>('/api/admin/auth/status'),
 
   claimAdmin: (payload: { email: string; password: string }) =>
@@ -216,10 +219,23 @@ export const api = {
       'admin',
     ),
 
-  uploadPosterImage: (file: File) => {
+  // Backblaze B2 Private Storage Status (admin-only — never includes secret keys)
+  getAdminStorageStatus: () =>
+    request<{ storage: B2StorageStatus }>('/api/admin/storage/status', {}, 'admin'),
+
+  uploadPosterImage: (file: File, placement?: PosterPlacement) => {
     const fd = new FormData();
+    if (placement) fd.append('placement', placement);
     fd.append('poster', file);
-    return request<{ url: string; filename: string; size: number }>(
+    return request<{
+      url: string;
+      signedUrl?: string;
+      key?: string;
+      storageKey?: string;
+      filename: string;
+      size: number;
+      storageProvider?: string;
+    }>(
       '/api/admin/upload-poster',
       { method: 'POST', body: fd },
       'admin',
@@ -228,7 +244,13 @@ export const api = {
 
   bulkUploadPosters: (
     files: File[],
-    meta: { placement: PosterPlacement; category?: DramaCategory; rowSection?: HomeRowSection; language?: string },
+    meta: {
+      placement: PosterPlacement;
+      category?: DramaCategory;
+      rowSection?: HomeRowSection;
+      language?: string;
+      thumbnails?: (File | null)[];
+    },
   ) => {
     const fd = new FormData();
     fd.append('placement', meta.placement);
@@ -238,9 +260,15 @@ export const api = {
     for (const file of files) {
       fd.append('posters', file);
     }
+    if (meta.thumbnails) {
+      for (const thumb of meta.thumbnails) {
+        if (thumb) fd.append('thumbnails', thumb);
+      }
+    }
     return request<{
       uploadedCount: number;
       failedCount: number;
+      duplicateCount?: number;
       results: BulkUploadItemResult[];
     }>(
       '/api/admin/posters/bulk-upload',

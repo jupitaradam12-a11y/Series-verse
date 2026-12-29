@@ -23,6 +23,7 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  Star,
   Trash2,
   Upload,
   UserX,
@@ -104,6 +105,8 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
     envCredsActive: boolean;
     envEmailRequired: boolean;
     claimed: boolean;
+    claimDisabled?: boolean;
+    isServerless?: boolean;
   } | null>(null);
   const [authenticated, setAuthenticated] = useState<boolean>(Boolean(getAdminToken()));
   const [loginEmail, setLoginEmail] = useState('');
@@ -274,7 +277,7 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
     setAuthError('');
     setAuthBusy(true);
     try {
-      const isClaimFlow = authStatus && !authStatus.configured;
+      const isClaimFlow = Boolean(authStatus && !authStatus.configured && !authStatus.claimDisabled);
       const res = isClaimFlow
         ? await api.claimAdmin({ email: loginEmail, password: loginPassword })
         : await api.loginAdmin({ email: loginEmail, password: loginPassword });
@@ -354,6 +357,17 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
       flash('success', 'Poster deleted.');
     } catch (err) {
       flash('error', err instanceof Error ? err.message : 'Delete failed.');
+    }
+  };
+
+  const handleSetHeroBanner = async (dramaId: string) => {
+    try {
+      await api.updateAdminSettings({ featuredHeroDramaId: dramaId });
+      await loadAllAdminData();
+      await onCatalogChanged();
+      flash('success', 'Homepage hero banner updated.');
+    } catch (err) {
+      flash('error', err instanceof Error ? err.message : 'Failed to update hero banner.');
     }
   };
 
@@ -532,7 +546,8 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
 
   // ---------------- LOGIN / INITIAL SETUP ----------------
   if (!authenticated) {
-    const isClaimFlow = authStatus && !authStatus.configured;
+    const isClaimFlow = Boolean(authStatus && !authStatus.configured && !authStatus.claimDisabled);
+    const needsEnvConfig = Boolean(authStatus && !authStatus.configured && authStatus.claimDisabled);
     return (
       <div className="min-h-[calc(100vh-4rem)] bg-[#060608] px-4 py-16">
         <div className="mx-auto max-w-md rounded-xl border border-white/10 bg-[#0B0B0F] p-7">
@@ -543,9 +558,11 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
             {isClaimFlow ? 'Initial Admin Setup' : 'SERIESVERSE Admin Login'}
           </h1>
           <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-            {isClaimFlow
-              ? 'No administrator credentials are set yet. Configure ADMIN_EMAIL and ADMIN_PASSWORD in Settings → Secrets, or claim this console once below.'
-              : 'Sign in with your administrator email and password configured via secure server environment variables.'}
+            {needsEnvConfig
+              ? 'Server administrator credentials are not configured yet. Add ADMIN_EMAIL and ADMIN_PASSWORD in Netlify Site Configuration → Environment variables and trigger a redeploy.'
+              : isClaimFlow
+                ? 'No administrator credentials are set yet. Configure ADMIN_EMAIL and ADMIN_PASSWORD in Settings → Secrets, or claim this console once below.'
+                : 'Sign in with your administrator email and password configured via secure server environment variables.'}
           </p>
 
           <form onSubmit={handleClaimOrLogin} className="mt-6 space-y-4">
@@ -842,7 +859,7 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
               <div className="border-b border-white/[0.08] pb-4">
                 <h1 className="font-display text-3xl font-semibold">Bulk Image Upload</h1>
                 <p className="mt-1 text-xs text-zinc-400">
-                  Upload up to 50 images per batch to Homepage or any dynamic category. Zero total post limit.
+                  Choose any custom quantity (10, 20, 30, 50, 100+) for Homepage or any category. New uploads use Backblaze B2 private storage when configured.
                 </p>
               </div>
               <AdminBulkUploader
@@ -910,6 +927,7 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
 
               <AdminBulkUploader
                 defaultPlacement={activePlacement === 'all' ? 'home' : activePlacement}
+                lockPlacement={activePlacement !== 'all'}
                 categories={categories}
                 onCompleted={async () => {
                   await loadAllAdminData();
@@ -1002,6 +1020,28 @@ export function AdminDashboard({ onCatalogChanged, onExit }: AdminDashboardProps
                             </div>
 
                             <div className="flex items-center gap-0.5">
+                              {activePlacement === 'home' && item.posterUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleSetHeroBanner(item.id)}
+                                  title={
+                                    settings?.featuredHeroDramaId === item.id
+                                      ? 'Current Homepage Hero Banner'
+                                      : 'Set as Homepage Hero Banner'
+                                  }
+                                  className={`rounded p-1 cursor-pointer ${
+                                    settings?.featuredHeroDramaId === item.id
+                                      ? 'text-[#D4AF37]'
+                                      : 'text-zinc-400 hover:bg-[#D4AF37]/20 hover:text-[#F5D076]'
+                                  }`}
+                                >
+                                  <Star
+                                    className={`h-3.5 w-3.5 ${
+                                      settings?.featuredHeroDramaId === item.id ? 'fill-[#D4AF37]' : ''
+                                    }`}
+                                  />
+                                </button>
+                              )}
                               <label
                                 title="Replace poster image"
                                 className="rounded p-1 text-zinc-400 hover:bg-[#D4AF37]/20 hover:text-[#F5D076] cursor-pointer"
